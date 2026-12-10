@@ -34,7 +34,7 @@
 └──────────────────────────┬─────────────────────────────────┘
                            │ UART 921600 baud (Serial1)
 ┌──────────────────────────▼─────────────────────────────────┐
-│ TEENSY 4.1 (bestaande motorkern, opgekuist)                │
+│ TEENSY 4.1 (nieuwe firmware, van nul geschreven)          │
 │  stappen genereren, Hermite-queue, homing, eindschakelaars │
 │  eigen waakhond: geen geldig bericht = gecontroleerde stop │
 └────────────────────────────────────────────────────────────┘
@@ -56,7 +56,7 @@
 
 | Onderdeel | Keuze | Waarom |
 |---|---|---|
-| Teensy-firmware | C++, Arduino IDE + Teensyduino | Bestaande toolchain, bestaande motorkern blijft |
+| Teensy-firmware | C++, Arduino IDE + Teensyduino | Bestaande toolchain |
 | ESP32-firmware | C++, Arduino IDE met esp32-core ≥ 3.0 (ondersteunt de C6) | Zelfde workflow als de Teensy |
 | Brein | Python 3.12, `uv` voor afhankelijkheden | Ecosysteem voor vision en AI, draait op Windows |
 | Brein-bibliotheken | `numpy`, `scipy`, `fastapi`, `uvicorn`, `websockets`, `pydantic`, `ruckig` | Allemaal pip-installeerbaar op Windows, geen exotische builds |
@@ -74,14 +74,16 @@
 ```
 6DOF/
 ├── firmware/
-│   ├── teensy/                 ← huidige firmware/, verplaatst en opgekuist
+│   ├── teensy/                 ← NIEUW, van nul (zie §6)
 │   │   ├── teensy.ino
-│   │   ├── config.h
-│   │   ├── Link.{h,cpp}        ← NIEUW: framing, CRC, heartbeat, USB + Serial1
-│   │   ├── Protocol.{h,cpp}    ← herschreven parser (geen Arduino String meer)
-│   │   ├── StepperController.{h,cpp}   ← behouden
-│   │   ├── TrajectoryExecutor.{h,cpp}  ← ringbuffer, bijvullen tijdens uitvoering
-│   │   └── HomingController.{h,cpp}    ← behouden
+│   │   ├── hardware.h          ← pinnen, stappen/graad, richtingen (feiten)
+│   │   ├── Stepper.{h,cpp}
+│   │   ├── Trajectory.{h,cpp}  ← ringbuffer, bijvullen tijdens uitvoering
+│   │   ├── Homing.{h,cpp}      ← niet-blokkerend
+│   │   ├── Link.{h,cpp}        ← framing, CRC, heartbeat, USB + Serial1
+│   │   ├── Protocol.{h,cpp}
+│   │   ├── Watchdog.{h,cpp}
+│   │   └── Storage.{h,cpp}
 │   └── esp32-bridge/           ← NIEUW
 │       ├── esp32-bridge.ino
 │       ├── WifiSetup.{h,cpp}   ← verbinden of eigen setup-netwerk + setup-pagina
@@ -94,9 +96,9 @@
 │   │   ├── main.py             ← start server, verbindt met robot of simulator
 │   │   ├── config.py
 │   │   ├── robot/
-│   │   │   ├── chain.py        ← kinematische keten (uit URDFParser.ts)
-│   │   │   ├── limits.py       ← limieten uit CFG van de firmware
-│   │   │   └── mapping.py      ← logisch ↔ URDF (uit angleMapping.ts)
+│   │   │   ├── arm.yaml        ← geometrie van de links (meetgegevens)
+│   │   │   ├── model.py        ← laadt arm.yaml
+│   │   │   └── limits.py       ← limieten uit INFO van de firmware
 │   │   ├── kinematics/
 │   │   │   ├── fk.py           ← FK + Jacobiaan in één doorloop
 │   │   │   └── ik.py           ← analytische kandidaten + DLS-verfijning + continuïteit
@@ -121,7 +123,6 @@
 │   │       ├── server.py       ← FastAPI, serveert UI
 │   │       └── ws.py           ← berichten met de UI
 │   └── tests/
-│       ├── golden/fk_vectors.json  ← FK-uitkomsten van de huidige TS-code
 │       └── test_*.py
 ├── ui/                         ← NIEUW (Vite)
 │   └── src/
@@ -129,7 +130,7 @@
 │       ├── scene/              ← 3D-tweeling, preview-spoor, obstakels
 │       ├── screens/            ← Live, Programmas, Opstelling, Developer
 │       └── components/
-├── legacy/robot-arm-control/   ← huidige webapp, ter referentie, wordt verwijderd na M6
+├── legacy/                     ← oude webapp + firmware, alleen als naslag, weg na M6
 ├── stl_meshes/                 ← één bron, de UI serveert ze via het brein
 └── docs/
 ```
@@ -143,11 +144,28 @@
 | Pin 1 (TX1) | UART1 RX (voorstel GPIO20) | Beide 3,3V, geen level shifter |
 | Pin 0 (RX1) | UART1 TX (voorstel GPIO21) | |
 | GND | GND | Verplicht gedeeld |
-| — | 5V/USB-C | ESP32 eigen voeding (USB-lader of 5V van de voeding) |
+| 5V-pin | 5V van de buck-converter | Zie voeding hieronder |
 
-- Teensy-pins 0 en 1 zijn vrij in de huidige `config.h`.
+- Teensy-pins 0 en 1 zijn vrij.
 - De GPIO-nummers van de C6 moeten we nog afstemmen op wat er op je bordje uitgevoerd is. Vermijd GPIO 4, 5, 8, 9 en 15 (strapping), 12 en 13 (USB) en 16 en 17 (UART0/console).
-- De USB-kabel naar de Teensy blijft bruikbaar als reserve en voor debugging.
+- De USB-kabel naar de Teensy is alleen nog nodig om te flashen en voor debugging.
+
+### Voeding: de arm draait volledig los van de pc
+
+Nu krijgt de Teensy zijn 5V via de USB-kabel van de pc. Dat moet weg, anders is WiFi zinloos.
+
+```
+24V-voeding ──┬──────────────► NOODSTOP ──► VMOT van beide CNC shields (motoren)
+              │
+              └──► buck-converter 24V → 5V (≥ 2 A)
+                        ├──► Teensy VIN
+                        └──► ESP32-C6 5V-pin
+```
+
+- **Eén buck-converter** (bijvoorbeeld een LM2596- of MP1584-module, ~€3) voedt zowel de Teensy als de ESP32.
+- **Aftakken vóór de noodstop.** Zo blijven de Teensy en de ESP32 aan als de noodstop ingedrukt wordt: het brein ziet wat er gebeurd is en de arm weet na het vrijgeven nog waar hij staat. Alleen de motoren verliezen stroom. Nu valt bij een noodstop alles uit.
+- **Teensy: de VUSB-VIN-verbinding doorsnijden** (het pad aan de onderkant van de Teensy 4.1). Anders duwen de buck-converter en de USB-poort van de pc tegen elkaar in zodra je de kabel insteekt om te flashen.
+- Stel de buck-converter in op 5,0 V **voordat** je iets aansluit.
 
 ---
 
@@ -214,15 +232,27 @@ Nu wordt eerst alles geladen (max. 256 punten) en daarna gestart. In v4 wordt de
 
 ---
 
-## 6. Teensy-firmware: wat er verandert
+## 6. Teensy-firmware: volledig nieuw
 
-| Bestand | Wijziging |
+Alles wordt van nul geschreven. We nemen geen code over, alleen **hardwarefeiten** (pinnen, stappen per graad, richtingen, eindschakelaars) en **lessen** uit de oude versie:
+
+| Les uit de oude versie | Wat we ermee doen |
 |---|---|
-| `StepperController` | Blijft. Bewezen lessen blijven: snelheidsgebaseerde stapintervallen in streaming, geen slewing in streaming |
-| `TrajectoryExecutor` | Ringbuffer met bijvullen, `TQ END`, gecontroleerd afremmen bij underrun. De Hermite-evaluatie in µs en de afremfase blijven |
-| `HomingController` | Blijft. Kleine opkuis |
-| `SerialProtocol` → `Link` + `Protocol` | Herschreven: vaste buffers in plaats van `String` (geen heapfragmentatie), CRC, volgnummers, twee poorten (USB + Serial1) |
-| `config.h` | Pins voor Serial1, waakhondtijden, protocolversie 4 |
+| Tijd in `millis()` gaf schokken | Trajecttijd in microseconden vanaf de start |
+| Stapintervallen op basis van resterende afstand gaven ruw geluid bij trage gewrichten | Stapintervallen op basis van de gevraagde snelheid |
+| Abrupt stoppen na het laatste punt gaf een schok | Afremfase na het laatste punt |
+| Arduino `String` overal | Vaste buffers, geen dynamisch geheugen in de hoofdlus |
+
+| Bestand | Verantwoordelijkheid |
+|---|---|
+| `hardware.h` | Pinnen, stappen per graad, richtingen, eindschakelaars (alleen feiten) |
+| `Stepper.{h,cpp}` | Stappen genereren in een timer-interrupt, 6 assen |
+| `Trajectory.{h,cpp}` | Ringbuffer, Hermite-interpolatie, afremmen bij underrun |
+| `Homing.{h,cpp}` | Niet-blokkerend homen als toestandsmachine (STOP werkt altijd) |
+| `Link.{h,cpp}` | Framing, CRC, volgnummers, USB + Serial1 |
+| `Protocol.{h,cpp}` | Commando's uitvoeren, gebeurtenissen versturen |
+| `Watchdog.{h,cpp}` | Stilte op de link → gecontroleerde stop |
+| `Storage.{h,cpp}` | Kalibratie in EEPROM, met versie en checksum |
 
 ---
 
@@ -242,9 +272,10 @@ Nu wordt eerst alles geladen (max. 256 punten) en daarna gestart. In v4 wordt de
 
 ### `robot/` en `kinematics/`
 
-- De keten wordt overgenomen uit `ROBOT_KINEMATIC_CHAIN` en de mapping uit `angleMapping.ts`, inclusief de effectieve offsets op basis van de home-pose (J2..J5) en de richtingen `[1,1,1,1,-1,-1]`.
-- **Gouden test:** een script laat de huidige TS-code FK berekenen voor 500 willekeurige standen en bewaart dat als `fk_vectors.json`. De Python-FK moet daarmee overeenkomen tot op 0,01 mm. Zo weten we zeker dat de nieuwe kinematica klopt met wat nu werkt.
-- IK: de bestaande hybride aanpak (analytische Pieper-kandidaten + damped least squares), met voorkeur voor de tak die het dichtst bij de huidige stand ligt. Limieten komen altijd uit `INFO` van de firmware.
+- **Geometrie als data, niet als code.** De afmetingen en assen van de links worden één keer overgenomen als meetgegevens in `robot/arm.yaml`. Dat zijn fysieke feiten van de arm, geen code.
+- **Eén eenvoudige hoekconventie.** Per gewricht: hoek 0 = een duidelijke, fysiek herkenbare stand, positieve richting volgens de rechterhandregel rond de as. Geen gestapelde offsets meer (URDF-offset + home-pose + richtingsvermenigvuldigers zoals nu).
+- **Controle op de echte arm (M6):** de tip naar 10 standen sturen en de positie meten met een lat. Afwijkingen worden gecorrigeerd in `arm.yaml`.
+- IK: analytische kandidaten voor de pols waar de geometrie het toelaat, verfijnd met damped least squares, met voorkeur voor de tak die het dichtst bij de huidige stand ligt. Limieten komen altijd uit `INFO` van de firmware.
 
 ### `planning/`
 
@@ -345,7 +376,7 @@ Elke mijlpaal levert iets op dat werkt en getest is.
 
 | # | Wat | Klaar als | Wie test |
 |---|---|---|---|
-| **M1** | Brein-skelet: keten, FK, mapping, simulator, protocol v4 in Python | Gouden FK-test slaagt; de simulator homet en voert een traject uit | Claude (in de cloud) |
+| **M1** | Brein-skelet: `arm.yaml`, FK, simulator, protocol v4 in Python | FK-tests slagen (bekende standen, Jacobiaan tegen numerieke afgeleide); de simulator homet en voert een traject uit | Claude |
 | **M2** | IK, ptp, lineair, botsingen, safety guard | Testpakket met 100+ bereikbare doelen slaagt; botsingen worden geweigerd met reden | Claude |
 | **M3** | UI: Live en Opstelling, verbonden met het brein in simulatie | Je kunt in je browser homen, joggen en een punt aanklikken; de arm in de simulator beweegt | Jij + Claude |
 | **M4** | Programma's: posities, blokken, runner, opslag | Een programma van 10 blokken maken, opslaan, tonen als preview en afspelen in simulatie | Jij + Claude |
@@ -370,8 +401,8 @@ M1 tot M4 kan ik volledig hier bouwen en testen, zonder je hardware. M5 en M6 vr
 
 ## 12. Wat er met de huidige code gebeurt
 
-- `robot-arm-control/` wordt `legacy/robot-arm-control/`. Het blijft beschikbaar als referentie en voor de gouden tests, en wordt verwijderd na M6.
-- `firmware/` wordt `firmware/teensy/` en wordt in place herschreven (zie §6).
+- **We beginnen van nul.** Er wordt geen tijd gestoken in het verbeteren van de huidige code.
+- `robot-arm-control/` en `firmware/` gaan naar `legacy/`. We lezen er alleen nog hardwarefeiten uit (pinnen, stappen per graad, geometrie). Na M6 wordt `legacy/` verwijderd.
 - Oude planningsdocumenten (`PHASE_*`, `IMPLEMENTATION_PLAN.md`, enz.) gaan naar `docs/archive/`.
 - `CLAUDE.md` wordt herschreven voor de nieuwe architectuur, met behoud van de bewegingslessen.
 
