@@ -411,5 +411,5 @@ M1 tot M4 kan ik volledig hier bouwen en testen, zonder je hardware. M5 en M6 vr
 ## 13. Open punten
 
 1. GPIO-pinnen op je ESP32-C6-bordje (zie §4).
-2. Welk besturingssysteem draait er op je laptop? Ik ga uit van Windows; alles in §2 werkt daar.
+2. ~~Besturingssysteem laptop~~ — beslist: **Windows**. Het brein en de tooling (`uv`, Arduino IDE) moeten daar zonder extra stappen werken.
 3. Mag `J`/`JR` echt verdwijnen, of wil je nog met een seriële monitor manueel kunnen sturen? Een `DEBUG`-modus die `J` toelaat via USB is mogelijk.
